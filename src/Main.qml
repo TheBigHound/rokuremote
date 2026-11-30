@@ -26,6 +26,10 @@ ApplicationWindow {
     readonly property color badColor: "#ff8787"
     readonly property bool wide: width >= 760
 
+    // An LG TV has a few keys a Roku lacks, and the other way round.
+    readonly property bool lg: backend.status.kind === "webos"
+    readonly property string pairing: backend.status.pairing ?? ""
+
     property bool helpVisible: false
     property string flashKey: ""
 
@@ -54,12 +58,12 @@ ApplicationWindow {
         function onFailed(message) { win.toast(message, false) }
     }
 
-    // Keyboard key -> Roku key. Arrows and volume repeat while held.
+    // Keyboard key -> remote key, by its Roku name. Arrows and volume repeat while held.
     readonly property var keymap: ({
         [Qt.Key_Up]: "Up", [Qt.Key_Down]: "Down", [Qt.Key_Left]: "Left", [Qt.Key_Right]: "Right",
         [Qt.Key_Return]: "Select", [Qt.Key_Enter]: "Select",
         [Qt.Key_Backspace]: "Back", [Qt.Key_Escape]: "Back",
-        [Qt.Key_H]: "Home", [Qt.Key_Space]: "Play",
+        [Qt.Key_H]: "Home", [Qt.Key_Space]: "PlayPause",
         [Qt.Key_Comma]: "Rev", [Qt.Key_Period]: "Fwd", [Qt.Key_I]: "InstantReplay",
         [Qt.Key_Minus]: "VolumeDown", [Qt.Key_Plus]: "VolumeUp", [Qt.Key_Equal]: "VolumeUp",
         [Qt.Key_M]: "VolumeMute", [Qt.Key_Asterisk]: "Info", [Qt.Key_Slash]: "Search"
@@ -73,7 +77,12 @@ ApplicationWindow {
           glyph: "M12 3a6 6 0 0 1 6 6c0 2-1 3.5-1 6H7c0-2.5-1-4-1-6a6 6 0 0 1 6-6ZM9 21h6M3.5 6.5 2 5M20.5 6.5 22 5" },
         { key: "Power", tip: qsTr("Power"), tint: "#ff8787", glyph: "M12 3v8M6.3 6.8a8 8 0 1 0 11.4 0" }
     ]
-    readonly property var lowerRows: [
+    readonly property var volumeRow: [
+        { key: "VolumeDown", repeat: true, tip: qsTr("Volume down"), glyph: "M4 9v6h4l5 4V5L8 9zM17 12h4" },
+        { key: "VolumeMute", tip: qsTr("Mute"), glyph: "M4 9v6h4l5 4V5L8 9zM17 9l4 6M21 9l-4 6" },
+        { key: "VolumeUp", repeat: true, tip: qsTr("Volume up"), glyph: "M4 9v6h4l5 4V5L8 9zM17 12h4M19 10v4" }
+    ]
+    readonly property var rokuRows: [
         [
             { key: "InstantReplay", tip: qsTr("Instant replay"), glyph: "M3 12a9 9 0 1 0 3-6.7M3 4v5h5" },
             { key: "Search", tip: qsTr("Search"), glyph: "M4 11a7 7 0 1 0 14 0a7 7 0 1 0-14 0M20 20l-4-4" },
@@ -81,15 +90,26 @@ ApplicationWindow {
         ],
         [
             { key: "Rev", tip: qsTr("Rewind"), glyph: "M11 18 4 12l7-6zM20 18l-7-6 7-6z" },
-            { key: "Play", tip: qsTr("Play / Pause"), glyph: "M5 5v14l8-7zM16 5v14M20 5v14" },
+            { key: "PlayPause", tip: qsTr("Play / Pause"), glyph: "M5 5v14l8-7zM16 5v14M20 5v14" },
             { key: "Fwd", tip: qsTr("Fast forward"), glyph: "m13 18 7-6-7-6zM4 18l7-6-7-6z" }
         ],
-        [
-            { key: "VolumeDown", repeat: true, tip: qsTr("Volume down"), glyph: "M4 9v6h4l5 4V5L8 9zM17 12h4" },
-            { key: "VolumeMute", tip: qsTr("Mute"), glyph: "M4 9v6h4l5 4V5L8 9zM17 9l4 6M21 9l-4 6" },
-            { key: "VolumeUp", repeat: true, tip: qsTr("Volume up"), glyph: "M4 9v6h4l5 4V5L8 9zM17 12h4M19 10v4" }
-        ]
+        volumeRow
     ]
+    readonly property var lgRows: [
+        [
+            { key: "Menu", tip: qsTr("Settings"), glyph: "M4 7h10M18 7h2M4 17h2M10 17h10M14 7a2 2 0 1 0 4 0a2 2 0 1 0-4 0M6 17a2 2 0 1 0 4 0a2 2 0 1 0-4 0" },
+            { key: "Info", tip: qsTr("Info"), glyph: "M3 12a9 9 0 1 0 18 0a9 9 0 1 0-18 0M12 11v6M12 7v.5" },
+            { key: "Exit", tip: qsTr("Exit"), glyph: "M6 6l12 12M18 6 6 18" }
+        ],
+        [
+            { key: "Rev", tip: qsTr("Rewind"), glyph: "M11 18 4 12l7-6zM20 18l-7-6 7-6z" },
+            { key: "Play", tip: qsTr("Play"), glyph: "M7 5v14l11-7z" },
+            { key: "Pause", tip: qsTr("Pause"), glyph: "M8 5v14M16 5v14" },
+            { key: "Fwd", tip: qsTr("Fast forward"), glyph: "m13 18 7-6-7-6zM4 18l7-6-7-6z" }
+        ],
+        volumeRow
+    ]
+    readonly property var lowerRows: lg ? lgRows : rokuRows
     readonly property var arrows: [
         { key: "Up", x: 77, y: 0, glyph: "m6 15 6-6 6 6" },
         { key: "Left", x: 0, y: 77, glyph: "m15 6-6 6 6 6" },
@@ -109,7 +129,7 @@ ApplicationWindow {
         ["/", qsTr("Search")],
         ["T", qsTr("Type text to send")],
         ["F", qsTr("Find my remote")],
-        ["R", qsTr("Look for Rokus again")],
+        ["R", qsTr("Look for TVs again")],
         ["?", qsTr("Show or hide this list")],
         ["Q", qsTr("Quit")]
     ]
@@ -189,7 +209,7 @@ ApplicationWindow {
 
         // The remote's keys are plain keys, so they are handled here rather
         // than as application shortcuts: while the text box has focus, typing
-        // goes into the box instead of to the Roku.
+        // goes into the box instead of to the TV.
         Keys.onPressed: (event) => {
             if (event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier))
                 return
@@ -250,7 +270,7 @@ ApplicationWindow {
                     focusPolicy: Qt.NoFocus
                     model: backend.devices
                     textRole: "label"
-                    displayText: count > 0 ? currentText : qsTr("No Roku")
+                    displayText: count > 0 ? currentText : qsTr("No TV")
                     Material.roundedScale: theme.radius
 
                     // Picking an entry replaces the binding on currentIndex,
@@ -305,11 +325,14 @@ ApplicationWindow {
                     text: {
                         if (backend.currentIp === "")
                             return backend.scanning
-                                ? qsTr("Looking for Rokus…")
-                                : qsTr("No Rokus found. Make sure they're on and on the same Wi-Fi, then rescan.")
+                                ? qsTr("Looking for Rokus and LG TVs…")
+                                : qsTr("Nothing found. Make sure your Roku or LG TV is on and on the same Wi-Fi, then rescan.")
                         const status = backend.status
+                        if (win.pairing !== "")
+                            return qsTr("%1 · Not paired yet").arg(status.model)
                         if (status.responding !== true)
-                            return qsTr("%1 is not responding.").arg(status.name)
+                            return win.lg ? qsTr("%1 is off or not responding. Power switches it on.").arg(status.name)
+                                          : qsTr("%1 is not responding.").arg(status.name)
                         const parts = [status.model, status.on ? qsTr("On") : qsTr("Standby")]
                         if (backend.activeAppName !== "")
                             parts.push(qsTr("Now on: %1").arg(backend.activeAppName))
@@ -335,6 +358,42 @@ ApplicationWindow {
                     color: "#f3dc9a"
                     textFormat: Text.StyledText
                     text: qsTr("<b>This Roku is blocking remote control.</b> With the Roku's own remote, on the TV open Settings > System > Advanced system settings > Control by mobile apps > Network access and choose Default. This window unlocks by itself a few seconds later.")
+                }
+            }
+
+            // ---- shown until an LG TV has agreed to be controlled from here
+            Rectangle {
+                Layout.fillWidth: true
+                visible: win.pairing !== ""
+                implicitHeight: pairRow.implicitHeight + 24
+                color: "#2d2510"
+                border.color: "#5b4a1c"
+                radius: theme.radius
+
+                RowLayout {
+                    id: pairRow
+                    anchors.fill: parent
+                    anchors.margins: 12
+                    spacing: 12
+
+                    Label {
+                        Layout.fillWidth: true
+                        wrapMode: Text.WordWrap
+                        color: "#f3dc9a"
+                        textFormat: Text.StyledText
+                        text: win.pairing === "waiting"
+                            ? qsTr("<b>Look at the TV.</b> It is asking whether to allow this computer; choose Yes with the TV's own remote.")
+                            : win.pairing === "refused"
+                            ? qsTr("<b>The TV did not allow it.</b> The request was declined or ran out of time.")
+                            : qsTr("<b>This LG TV needs to be paired once.</b> With the TV on, press Pair, then accept the request that appears on its screen.")
+                    }
+                    Button {
+                        visible: win.pairing !== "waiting"
+                        text: win.pairing === "refused" ? qsTr("Ask again") : qsTr("Pair")
+                        focusPolicy: Qt.NoFocus
+                        Material.roundedScale: theme.radius
+                        onClicked: backend.pair()
+                    }
                 }
             }
 
@@ -499,7 +558,7 @@ ApplicationWindow {
                                     onAccepted: sendButton.clicked()
                                     Keys.onEscapePressed: root.forceActiveFocus()
                                     // With nothing left to delete here, Backspace
-                                    // deletes on the Roku instead.
+                                    // deletes on the TV instead.
                                     Keys.onPressed: (event) => {
                                         if (event.key === Qt.Key_Backspace && text === "") {
                                             backend.key("Backspace")
@@ -549,7 +608,7 @@ ApplicationWindow {
                             RowLayout {
                                 Layout.fillWidth: true
                                 Label {
-                                    text: qsTr("Channels")
+                                    text: win.lg ? qsTr("Apps") : qsTr("Channels")
                                     color: win.textColor
                                     font.pixelSize: 15
                                     font.weight: Font.DemiBold
@@ -571,9 +630,12 @@ ApplicationWindow {
                                 horizontalAlignment: Text.AlignHCenter
                                 wrapMode: Text.WordWrap
                                 color: win.mutedColor
-                                text: backend.currentIp === "" ? qsTr("No Roku selected")
+                                text: backend.currentIp === "" ? qsTr("No TV selected")
                                     : backend.locked ? qsTr("Locked by the Roku (see the note above)")
+                                    : win.pairing !== "" ? qsTr("Pair with the TV to see its apps")
                                     : backend.appsMessage !== "" ? backend.appsMessage
+                                    : win.lg && backend.status.on !== true ? qsTr("The TV is off")
+                                    : win.lg ? qsTr("Loading apps…")
                                     : qsTr("Loading channels…")
                             }
 
@@ -601,6 +663,11 @@ ApplicationWindow {
                                                     : tileArea.containsMouse ? theme.accent : "#2a2a30"
                                         scale: tileArea.pressed ? 0.97 : 1
 
+                                        Rectangle {
+                                            anchors.fill: art
+                                            visible: win.lg
+                                            color: tile.modelData.color || "#2a2a30"
+                                        }
                                         Image {
                                             id: art
                                             x: tile.border.width
@@ -609,7 +676,9 @@ ApplicationWindow {
                                             height: Math.round(width * 218 / 290)
                                             source: tile.modelData.icon
                                             asynchronous: true
-                                            fillMode: Image.PreserveAspectCrop
+                                            // Roku art fills the tile; an LG icon is a
+                                            // square logo on the app's own color.
+                                            fillMode: win.lg ? Image.PreserveAspectFit : Image.PreserveAspectCrop
                                         }
                                         Label {
                                             anchors.left: parent.left

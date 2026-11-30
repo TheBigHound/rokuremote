@@ -1,11 +1,11 @@
 pkgname=rokuremote
 pkgver=0.1.0
 pkgrel=1
-pkgdesc='A remote control for the Rokus on your network'
+pkgdesc='A remote control for the Rokus and LG TVs on your network'
 arch=('x86_64' 'aarch64')
 license=('MIT')
-depends=('qt6-base' 'qt6-declarative' 'qt6-wayland')
-makedepends=('qt6-base' 'qt6-declarative' 'qt6-wayland')
+depends=('qt6-base' 'qt6-declarative' 'qt6-wayland' 'qt6-websockets')
+makedepends=('qt6-base' 'qt6-declarative' 'qt6-wayland' 'qt6-websockets')
 source=()
 sha256sums=()
 

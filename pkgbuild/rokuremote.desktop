@@ -1,10 +1,10 @@
 [Desktop Entry]
 Type=Application
 Name=Roku Remote
-Comment=A remote control for the Rokus on your network
+Comment=A remote control for the Rokus and LG TVs on your network
 Exec=rokuremote
 Icon=rokuremote
 Terminal=false
 Categories=Utility;AudioVideo;
-Keywords=roku;remote;tv;
+Keywords=roku;lg;webos;remote;tv;
 StartupWMClass=rokuremote

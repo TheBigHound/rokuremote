@@ -10,10 +10,12 @@
 #include <QVariantMap>
 
 class QNetworkReply;
+class WebosTv;
 
-// Finds the Rokus on the local network and drives one of them over Roku's
-// External Control Protocol (plain HTTP on port 8060). It only ever talks to
-// addresses on this machine's own LAN that answered as a Roku.
+// Finds the Rokus and LG webOS TVs on the local network and drives one of
+// them: a Roku over its External Control Protocol (plain HTTP on port 8060),
+// an LG through WebosTv. It only ever talks to addresses on this machine's own
+// LAN that answered as one or the other.
 class Backend : public QObject {
     Q_OBJECT
     Q_PROPERTY(QVariantList devices READ devices NOTIFY devicesChanged)
@@ -53,6 +55,8 @@ public:
     Q_INVOKABLE void launch(const QString &appId);
     Q_INVOKABLE void typeText(const QString &text);
     Q_INVOKABLE void refresh();
+    // Asks the selected LG TV to show its "allow this device?" prompt.
+    Q_INVOKABLE void pair();
 
     static bool isValidKey(const QString &name);
     static QVariantMap parseDeviceInfo(const QByteArray &xml, const QString &ip);
@@ -78,6 +82,18 @@ private:
     QNetworkReply *get(const QString &ip, const QString &path, int timeoutMs);
     QNetworkReply *post(const QString &ip, const QString &path);
     void probe(const QString &ip, int attempt, int generation);
+    void probeWebos(const QString &ip, bool secure, int generation);
+    void found(const QString &ip, const QVariantMap &info);
+    QVariantMap webosDevice(const QString &ip, bool secure) const;
+    bool isWebos(const QString &ip) const;
+    bool tvReady() const;
+    void webosStateChanged();
+    void webosUpdateStatus();
+    void webosRefresh();
+    void webosLoadApps();
+    void webosLoadIcons(QVariantList apps);
+    void webosKey(const QString &name);
+    void webosWake();
     void probeDone(int generation);
     void loadApps();
     void sendNextCharacter();
@@ -99,4 +115,9 @@ private:
     QString m_activeAppId, m_activeAppName;
     QStringList m_typeQueue;
     QTimer m_poll;
+
+    WebosTv *m_tv = nullptr;                 // the selected device, when it is an LG
+    bool m_tvOn = true;                      // connected, and not in standby
+    bool m_tvPaused = false;                 // which way Play / Pause goes next
+    bool m_tvWasAsking = false;
 };
