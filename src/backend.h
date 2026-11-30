@@ -6,9 +6,11 @@
 #include <QSet>
 #include <QStringList>
 #include <QTimer>
+#include <QUrl>
 #include <QVariantList>
 #include <QVariantMap>
 
+class MediaServer;
 class QNetworkReply;
 class WebosTv;
 
@@ -57,6 +59,9 @@ public:
     Q_INVOKABLE void refresh();
     // Asks the selected LG TV to show its "allow this device?" prompt.
     Q_INVOKABLE void pair();
+    // Plays a video file from this machine on the selected Roku, through the
+    // Roku Remote Player channel (roku-channel/, installed by bin/install-channel).
+    Q_INVOKABLE void playFile(const QUrl &file);
 
     static bool isValidKey(const QString &name);
     static QVariantMap parseDeviceInfo(const QByteArray &xml, const QString &ip);
@@ -77,6 +82,8 @@ signals:
     void typingChanged();
     // Something the user asked for did not happen; shown in the window.
     void failed(const QString &message);
+    // Something the user asked for did happen and is worth saying so.
+    void done(const QString &message);
 
 private:
     QNetworkReply *get(const QString &ip, const QString &path, int timeoutMs);
@@ -116,6 +123,7 @@ private:
     QStringList m_typeQueue;
     QTimer m_poll;
 
+    MediaServer *m_media = nullptr;          // made the first time a file is played
     WebosTv *m_tv = nullptr;                 // the selected device, when it is an LG
     bool m_tvOn = true;                      // connected, and not in standby
     bool m_tvPaused = false;                 // which way Play / Pause goes next

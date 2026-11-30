@@ -31,8 +31,52 @@ bin/install    # installs the package, so it shows up in the app launcher
 | T | Type text to send (Esc leaves the box) |
 | F | Find my remote |
 | R | Look for TVs again |
+| S | Mirror this screen, or stop |
+| O | Play a video file on the Roku |
 | ? | Show the shortcuts |
 | Q | Quit |
+
+## Playing a video file on a Roku
+
+**Play file…** (or dropping a video on the window) hands the Roku a film from
+this computer. The Roku plays the file itself, so it comes with its own sound
+and at full quality, and the Roku's remote pauses and seeks as usual. Roku
+Remote has to stay open while it plays, since the film is fetched from here.
+
+It needs two things set up once:
+
+- **The player channel on the Roku.** A Roku only plays what a channel hands
+  it, so there is a small one in `roku-channel/`. Turn Developer Mode on with
+  the Roku's remote (Home three times, Up twice, then Right, Left, Right,
+  Left, Right; choose *Enable installer and restart* and set a password), then
+  run `bin/install-channel <roku-ip>` and give it that password.
+- **The firewall.** The Roku fetches the film on TCP port 8642. With ufw:
+  `sudo ufw allow proto tcp from 192.168.0.0/16 to any port 8642`.
+
+From a terminal, `rokuremote film.mp4` opens the window and plays that file
+on the Roku it picks up. Only one Roku Remote can offer a film at a time, so
+close an open window first.
+
+The Roku decides what it can play: MP4 and MKV with H.264 or HEVC video and
+AAC or Dolby audio are safe. Nothing is converted on the way.
+
+## Mirroring the screen
+
+**Mirror screen** puts a virtual monitor to the right of your own and casts it
+over Miracast, with workspace 9 on it. A casting window opens: pick the TV
+there, share the ROKU screen, and accept on the TV if it asks. **Stop
+mirroring**, or closing the casting window, takes the virtual monitor away
+again and brings its windows back.
+
+- It needs Hyprland, and GNOME Network Displays from Flathub
+  (`flatpak install flathub org.gnome.NetworkDisplays`).
+- The TV fetches the picture from this machine on TCP port 7236, so a firewall
+  has to let the local network in on that port. With ufw:
+  `sudo ufw allow proto tcp from 192.168.0.0/16 to any port 7236`.
+- A Roku shows the picture but plays no sound: it stays silent on the audio
+  the casting program sends. Sound keeps playing on this machine.
+- The same thing from a terminal is `roku-display`, `roku-display disconnect`,
+  and `roku-display status`, which also says when the firewall is in the way.
 
 ## If a Roku refuses
 

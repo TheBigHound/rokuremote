@@ -1,8 +1,10 @@
 #include "backend.h"
 
+#include "mediaserver.h"
 #include "webos.h"
 
 #include <QFile>
+#include <QFileInfo>
 #include <QHostAddress>
 #include <QJsonObject>
 #include <QNetworkInterface>
@@ -591,6 +593,67 @@ void Backend::launch(const QString &appId)
             if (app.toMap().value("id").toString() == appId)
                 setActiveApp(appId, app.toMap().value("name").toString());
         // The Roku takes a moment to report the new channel as running.
+        QTimer::singleShot(2500, this, &Backend::refresh);
+    });
+}
+
+void Backend::playFile(const QUrl &file)
+{
+    if (m_currentIp.isEmpty()) {
+        emit failed(tr("No TV selected."));
+        return;
+    }
+    if (isWebos(m_currentIp)) {
+        emit failed(tr("Playing a file works on a Roku, not on an LG TV."));
+        return;
+    }
+    const QString ip = m_currentIp;
+    const QHostAddress here = MediaServer::addressFacing(QHostAddress(ip));
+    if (here.isNull()) {
+        emit failed(tr("This computer is not on the same network as the Roku."));
+        return;
+    }
+
+    if (!m_media)
+        m_media = new MediaServer(this);
+    const QString path = file.isLocalFile() ? file.toLocalFile() : file.toString();
+    QString problem;
+    const QString served = m_media->share(path, &problem);
+    if (served.isEmpty()) {
+        emit failed(problem);
+        return;
+    }
+    const auto read = [](const QString &name) {
+        QFile source(name);
+        return source.open(QIODevice::ReadOnly) ? QString::fromUtf8(source.readAll()) : QString();
+    };
+    if (MediaServer::firewallBlocks(read("/etc/ufw/ufw.conf"), read("/etc/ufw/user.rules"), m_media->port())) {
+        emit failed(tr("The firewall stops the Roku fetching the video. Let your network in on TCP port %1; the README has the command.")
+                        .arg(m_media->port()));
+        return;
+    }
+
+    const QString name = QFileInfo(path).completeBaseName();
+    const QString address = QString("http://%1:%2%3").arg(here.toString()).arg(m_media->port()).arg(served);
+    QString request = "/launch/dev?url=" + QUrl::toPercentEncoding(address)
+                    + "&title=" + QUrl::toPercentEncoding(name);
+    const QString format = MediaServer::streamFormat(path);
+    if (!format.isEmpty())
+        request += "&format=" + format;
+
+    QNetworkReply *reply = post(ip, request);
+    connect(reply, &QNetworkReply::finished, this, [=, this] {
+        reply->deleteLater();
+        if (httpStatus(reply) == 404) {
+            // 404 is the Roku saying it has no sideloaded channel.
+            emit failed(tr("The Roku Remote Player channel is not on this Roku. Install it with bin/install-channel %1.").arg(ip));
+            return;
+        }
+        if (reply->error() != QNetworkReply::NoError) {
+            emit failed(describeFailure(reply));
+            return;
+        }
+        emit done(tr("Playing %1 on the TV.").arg(name));
         QTimer::singleShot(2500, this, &Backend::refresh);
     });
 }

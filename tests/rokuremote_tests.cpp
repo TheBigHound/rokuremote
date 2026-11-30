@@ -1,6 +1,7 @@
 #include <QDir>
 #include <QFile>
 #include <QTemporaryDir>
+#include <QTcpSocket>
 #include <QtTest>
 
 #include <QJsonArray>
@@ -8,6 +9,8 @@
 #include <QJsonObject>
 
 #include "backend.h"
+#include "mediaserver.h"
+#include "mirror.h"
 #include "webos.h"
 #include "theme.h"
 #include "translator.h"
@@ -238,6 +241,193 @@ private slots:
         bool answered = false;
         tv.request("ssap://system/turnOff", {}, [&](bool ok, const QJsonObject &) { answered = !ok; });
         QVERIFY(answered);
+    }
+
+    void byteRangesAreRead()
+    {
+        qint64 first = -1, last = -1;
+        QVERIFY(MediaServer::parseRange("", 1000, &first, &last));
+        QCOMPARE(first, 0); QCOMPARE(last, 999);
+        QVERIFY(MediaServer::parseRange(" bytes=200-299\r", 1000, &first, &last));
+        QCOMPARE(first, 200); QCOMPARE(last, 299);
+        QVERIFY(MediaServer::parseRange("bytes=900-", 1000, &first, &last));
+        QCOMPARE(first, 900); QCOMPARE(last, 999);
+        // The last 100 bytes, and an end past the file is cut to it.
+        QVERIFY(MediaServer::parseRange("bytes=-100", 1000, &first, &last));
+        QCOMPARE(first, 900); QCOMPARE(last, 999);
+        QVERIFY(MediaServer::parseRange("bytes=990-5000", 1000, &first, &last));
+        QCOMPARE(last, 999);
+
+        QVERIFY(!MediaServer::parseRange("bytes=1000-", 1000, &first, &last));
+        QVERIFY(!MediaServer::parseRange("bytes=5-2", 1000, &first, &last));
+        QVERIFY(!MediaServer::parseRange("bytes=-", 1000, &first, &last));
+        QVERIFY(!MediaServer::parseRange("lines=1-2", 1000, &first, &last));
+    }
+
+    void videoKindsAreNamed()
+    {
+        QCOMPARE(MediaServer::contentType("/films/A Film.MP4"), QByteArray("video/mp4"));
+        QCOMPARE(MediaServer::contentType("a.mkv"), QByteArray("video/x-matroska"));
+        QCOMPARE(MediaServer::contentType("notes.txt"), QByteArray("application/octet-stream"));
+        QCOMPARE(MediaServer::streamFormat("a.m4v"), QString("mp4"));
+        QCOMPARE(MediaServer::streamFormat("a.mkv"), QString("mkv"));
+        QCOMPARE(MediaServer::streamFormat("a.bin"), QString());
+    }
+
+    void firewallIsReadForTheMediaPort()
+    {
+        const QString on = "# comment\nENABLED=yes\nLOGLEVEL=low\n";
+        const QString other = "-A ufw-user-input -p tcp --dport 7236 -s 192.168.0.0/16 -j ACCEPT\n";
+        const QString ours = other + "-A ufw-user-input -p tcp --dport 8642 -s 192.168.0.0/16 -j ACCEPT\n";
+        QVERIFY(MediaServer::firewallBlocks(on, other, 8642));
+        QVERIFY(!MediaServer::firewallBlocks(on, ours, 8642));
+        QVERIFY(!MediaServer::firewallBlocks("ENABLED=no\n", other, 8642));
+        // Unreadable files are no evidence of a block.
+        QVERIFY(!MediaServer::firewallBlocks("", "", 8642));
+    }
+
+    void onlyTheSharedFileIsServed()
+    {
+        QTemporaryDir dir;
+        const QString film = dir.path() + "/A Film.mp4";
+        QByteArray contents;
+        for (int i = 0; i < 700 * 1024; ++i)
+            contents.append(char('a' + i % 26));
+        write(film, contents);
+
+        MediaServer server;
+        QString error;
+        QVERIFY(server.share(dir.path() + "/missing.mp4", &error, 0).isEmpty());
+        QVERIFY(!error.isEmpty());
+
+        const QString path = server.share(film, &error, 0);
+        QVERIFY(path.startsWith("/media/"));
+        QVERIFY(path.endsWith("/A%20Film.mp4"));
+
+        // The server runs on this thread's event loop, so the client must
+        // wait by spinning it rather than by blocking.
+        const auto ask = [&](const QByteArray &request) {
+            QTcpSocket socket;
+            QSignalSpy closed(&socket, &QTcpSocket::disconnected);
+            QObject::connect(&socket, &QTcpSocket::connected, &socket, [&] { socket.write(request); });
+            socket.connectToHost(QHostAddress::LocalHost, server.port());
+            if (!closed.wait(5000))
+                return QByteArray("no answer");
+            return socket.readAll();
+        };
+
+        QByteArray answer = ask("GET " + path.toLatin1() + " HTTP/1.1\r\nHost: x\r\n\r\n");
+        QVERIFY(answer.startsWith("HTTP/1.1 200 OK\r\n"));
+        QVERIFY(answer.contains("Content-Type: video/mp4\r\n"));
+        QVERIFY(answer.contains("Accept-Ranges: bytes\r\n"));
+        QCOMPARE(answer.mid(answer.indexOf("\r\n\r\n") + 4), contents);
+
+        answer = ask("GET " + path.toLatin1() + " HTTP/1.1\r\nRange: bytes=26-51\r\n\r\n");
+        QVERIFY(answer.startsWith("HTTP/1.1 206 Partial Content\r\n"));
+        QVERIFY(answer.contains("Content-Range: bytes 26-51/716800\r\n"));
+        QCOMPARE(answer.mid(answer.indexOf("\r\n\r\n") + 4), QByteArray("abcdefghijklmnopqrstuvwxyz"));
+
+        answer = ask("HEAD " + path.toLatin1() + " HTTP/1.1\r\n\r\n");
+        QVERIFY(answer.contains("Content-Length: 716800\r\n"));
+        QVERIFY(answer.endsWith("\r\n\r\n"));
+
+        answer = ask("GET " + path.toLatin1() + " HTTP/1.1\r\nRange: bytes=716800-\r\n\r\n");
+        QVERIFY(answer.startsWith("HTTP/1.1 416 "));
+
+        // Nothing else on disk is reachable, with or without a guess at the token.
+        QVERIFY(ask("GET /media/0/A%20Film.mp4 HTTP/1.1\r\n\r\n").startsWith("HTTP/1.1 404 "));
+        QVERIFY(ask("GET /etc/passwd HTTP/1.1\r\n\r\n").startsWith("HTTP/1.1 404 "));
+        QVERIFY(ask("POST " + path.toLatin1() + " HTTP/1.1\r\n\r\n").startsWith("HTTP/1.1 405 "));
+
+        // Sharing another file retires the first address.
+        write(dir.path() + "/b.mkv", "second");
+        const QString second = server.share(dir.path() + "/b.mkv", &error, 0);
+        QVERIFY(ask("GET " + path.toLatin1() + " HTTP/1.1\r\n\r\n").startsWith("HTTP/1.1 404 "));
+        QVERIFY(ask("GET " + second.toLatin1() + " HTTP/1.1\r\n\r\n").endsWith("\r\n\r\nsecond"));
+    }
+
+    void playingAFileNeedsARoku()
+    {
+        Backend backend;
+        QSignalSpy failures(&backend, &Backend::failed);
+        backend.playFile(QUrl::fromLocalFile("/tmp/film.mp4"));
+        QCOMPARE(failures.count(), 1);
+    }
+
+    void mirrorWatcherIsToldFromOtherProcesses()
+    {
+        QVERIFY(Mirror::isWatcher(QByteArrayLiteral("/usr/bin/python3\0/usr/bin/roku-display\0_watch\0")));
+        // The launcher itself, mid-command, is not a cast.
+        QVERIFY(!Mirror::isWatcher(QByteArrayLiteral("/usr/bin/python3\0/usr/bin/roku-display\0status\0")));
+        // Nor is another program handed the same word.
+        QVERIFY(!Mirror::isWatcher(QByteArrayLiteral("/usr/bin/grep\0_watch\0")));
+        QVERIFY(!Mirror::isWatcher(QByteArray()));
+    }
+
+    void mirrorIsActiveWhileItsWatcherLives()
+    {
+        QTemporaryDir dir;
+        const QString pidFile = dir.path() + "/watch.pid";
+        Mirror mirror(dir.path() + "/roku-display", pidFile, dir.path());
+        QSignalSpy changes(&mirror, &Mirror::activeChanged);
+
+        mirror.refresh();
+        QVERIFY(!mirror.active());
+
+        QVERIFY(QDir(dir.path()).mkpath("4242"));
+        write(dir.path() + "/4242/cmdline", QByteArrayLiteral("python3\0/usr/bin/roku-display\0_watch\0"));
+        write(pidFile, "4242\n");
+        mirror.refresh();
+        QVERIFY(mirror.active());
+
+        // A pid file left behind by a watcher that has gone is not a cast.
+        write(pidFile, "4243\n");
+        mirror.refresh();
+        QVERIFY(!mirror.active());
+        QCOMPARE(changes.count(), 2);
+    }
+
+    void mirrorRunsTheLauncherAndReportsItsFailure()
+    {
+        QTemporaryDir dir;
+        const QString launcher = dir.path() + "/roku-display";
+        write(launcher, "#!/bin/sh\necho \"$@\" >> \"$0.calls\"\n"
+                        "[ \"$1\" = disconnect ] && { echo 'first line' >&2; echo 'No local monitor is available.' >&2; exit 1; }\n"
+                        "exit 0\n");
+        QFile::setPermissions(launcher, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+        const QString pidFile = dir.path() + "/watch.pid";
+        Mirror mirror(launcher, pidFile, dir.path());
+        QSignalSpy failures(&mirror, &Mirror::failed);
+        QSignalSpy busy(&mirror, &Mirror::busyChanged);
+
+        // Nothing is up, so the launcher is asked to connect.
+        mirror.toggle();
+        QVERIFY(mirror.busy());
+        QTRY_VERIFY(!mirror.busy());
+        QCOMPARE(failures.count(), 0);
+
+        // With a cast up it is asked to disconnect, and its reason is passed on.
+        QVERIFY(QDir(dir.path()).mkpath("77"));
+        write(dir.path() + "/77/cmdline", QByteArrayLiteral("python3\0/usr/bin/roku-display\0_watch\0"));
+        write(pidFile, "77");
+        mirror.toggle();
+        QTRY_COMPARE(failures.count(), 1);
+        QCOMPARE(failures.first().first().toString(), QString("No local monitor is available."));
+        QCOMPARE(busy.count(), 4);
+
+        QFile calls(launcher + ".calls");
+        QVERIFY(calls.open(QIODevice::ReadOnly));
+        QCOMPARE(calls.readAll(), QByteArray("\ndisconnect\n"));
+    }
+
+    void mirrorWithoutALauncherSaysSo()
+    {
+        Mirror mirror(QString(), "/nonexistent/watch.pid", "/nonexistent");
+        QSignalSpy failures(&mirror, &Mirror::failed);
+        QVERIFY(!mirror.available());
+        mirror.toggle();
+        QCOMPARE(failures.count(), 1);
+        QVERIFY(!mirror.busy());
     }
 
     void themeFallsBack()

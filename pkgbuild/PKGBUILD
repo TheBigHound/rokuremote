@@ -5,6 +5,9 @@ pkgdesc='A remote control for the Rokus and LG TVs on your network'
 arch=('x86_64' 'aarch64')
 license=('MIT')
 depends=('qt6-base' 'qt6-declarative' 'qt6-wayland' 'qt6-websockets')
+optdepends=('python: screen mirroring'
+            'flatpak: screen mirroring, with org.gnome.NetworkDisplays from Flathub'
+            'hyprland: screen mirroring')
 makedepends=('qt6-base' 'qt6-declarative' 'qt6-wayland' 'qt6-websockets')
 source=()
 sha256sums=()
@@ -17,6 +20,7 @@ build() {
 package() {
   cd "$startdir/.."
   install -Dm755 build/rokuremote "$pkgdir/usr/bin/rokuremote"
+  install -Dm755 mirror/roku-display "$pkgdir/usr/bin/roku-display"
   install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
   install -Dm644 "$startdir/rokuremote.svg" "$pkgdir/usr/share/icons/hicolor/scalable/apps/rokuremote.svg"
   install -Dm644 "$startdir/rokuremote.desktop" "$pkgdir/usr/share/applications/rokuremote.desktop"

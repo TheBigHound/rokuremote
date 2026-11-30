@@ -1,0 +1,46 @@
+#!/bin/sh
+# Installs the Roku Remote Player channel on a Roku that has Developer Mode on.
+#
+#   bin/install-channel <roku-ip>
+#
+# curl asks for the password you set when enabling Developer Mode; it is sent
+# to the Roku with digest authentication and stored nowhere.
+set -eu
+
+ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
+IP="${1:-}"
+if [ -z "$IP" ]; then
+  echo "usage: bin/install-channel <roku-ip>" >&2
+  exit 2
+fi
+
+if ! curl -s -m 5 -o /dev/null "http://$IP/"; then
+  cat >&2 <<MSG
+Nothing answers on http://$IP/, so Developer Mode is off on that Roku.
+On the Roku remote press Home three times, Up twice, then Right, Left, Right,
+Left, Right. Choose "Enable installer and restart" and set a password.
+MSG
+  exit 1
+fi
+
+WORK="$(mktemp -d)"
+trap 'rm -rf "$WORK"' EXIT
+(cd "$ROOT/roku-channel" && zip -q -r "$WORK/player.zip" manifest source components images)
+
+echo "Installing on $IP. The user name is rokudev."
+curl --digest --user rokudev -sS -m 60 \
+  --form-string mysubmit=Install -F "archive=@$WORK/player.zip" \
+  -o "$WORK/reply.html" -w '%{http_code}' "http://$IP/plugin_install" > "$WORK/code"
+
+CODE="$(cat "$WORK/code")"
+if [ "$CODE" = 401 ]; then
+  echo "The Roku refused that password." >&2
+  exit 1
+fi
+if grep -q -i -E 'Install Success|Identical to previous version' "$WORK/reply.html"; then
+  echo "Installed. Roku Remote can now play files on this Roku."
+  exit 0
+fi
+echo "The Roku did not confirm the install (HTTP $CODE). It said:" >&2
+grep -o -i -E "'[^']*(fail|error)[^']*'|<font color=\"red\">[^<]*" "$WORK/reply.html" | head -5 >&2 || true
+exit 1

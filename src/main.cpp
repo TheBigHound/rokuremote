@@ -1,5 +1,6 @@
 // rokuremote — a remote control for the Rokus on your network.
 
+#include <QFileInfo>
 #include <QGuiApplication>
 #include <QIcon>
 #include <QQmlApplicationEngine>
@@ -8,6 +9,7 @@
 #include <QUrl>
 
 #include "backend.h"
+#include "mirror.h"
 #include "theme.h"
 #include "translator.h"
 
@@ -31,16 +33,32 @@ int main(int argc, char *argv[]) {
 
     Theme theme;
     Backend backend;
+    Mirror mirror;
 
     QQmlApplicationEngine engine;
     QObject::connect(&translator, &Translator::changed, &engine, &QQmlEngine::retranslate);
     engine.rootContext()->setContextProperty("translator", &translator);
     engine.rootContext()->setContextProperty("theme", &theme);
     engine.rootContext()->setContextProperty("backend", &backend);
+    engine.rootContext()->setContextProperty("mirror", &mirror);
     engine.load(QUrl("qrc:/Main.qml"));
     if (engine.rootObjects().isEmpty())
         return 1;
 
+    // `rokuremote film.mp4` plays that file as soon as a Roku is in hand.
+    const QStringList arguments = app.arguments();
+    if (arguments.size() > 1) {
+        const QUrl file = QUrl::fromLocalFile(QFileInfo(arguments.at(1)).absoluteFilePath());
+        auto *once = new QObject(&app);
+        QObject::connect(&backend, &Backend::currentIpChanged, once, [&backend, file, once] {
+            if (backend.currentIp().isEmpty())
+                return;
+            once->deleteLater();
+            backend.playFile(file);
+        });
+    }
+
     backend.start();
+    mirror.start();
     return app.exec();
 }

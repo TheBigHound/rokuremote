@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Controls.Material
+import QtQuick.Dialogs
 import QtQuick.Layouts
 
 ApplicationWindow {
@@ -55,6 +56,21 @@ ApplicationWindow {
 
     Connections {
         target: backend
+        function onFailed(message) { win.toast(message, false) }
+        function onDone(message) { win.toast(message, true) }
+    }
+
+    // A Roku can be handed a video file to play; an LG TV cannot.
+    readonly property bool canPlayFiles: backend.currentIp !== "" && !lg
+
+    FileDialog {
+        id: filePicker
+        title: qsTr("Play a video on the TV")
+        nameFilters: [qsTr("Videos (*.mp4 *.m4v *.mkv *.mov *.webm *.ts)"), qsTr("All files (*)")]
+        onAccepted: backend.playFile(selectedFile)
+    }
+    Connections {
+        target: mirror
         function onFailed(message) { win.toast(message, false) }
     }
 
@@ -130,6 +146,8 @@ ApplicationWindow {
         ["T", qsTr("Type text to send")],
         ["F", qsTr("Find my remote")],
         ["R", qsTr("Look for TVs again")],
+        ["S", qsTr("Mirror this screen, or stop")],
+        ["O", qsTr("Play a video file on the Roku")],
         ["?", qsTr("Show or hide this list")],
         ["Q", qsTr("Quit")]
     ]
@@ -207,6 +225,15 @@ ApplicationWindow {
         LayoutMirroring.enabled: Qt.application.layoutDirection === Qt.RightToLeft
         LayoutMirroring.childrenInherit: true
 
+        DropArea {
+            anchors.fill: parent
+            enabled: win.canPlayFiles
+            onDropped: (drop) => {
+                if (drop.hasUrls && drop.urls.length > 0)
+                    backend.playFile(drop.urls[0])
+            }
+        }
+
         // The remote's keys are plain keys, so they are handled here rather
         // than as application shortcuts: while the text box has focus, typing
         // goes into the box instead of to the TV.
@@ -238,6 +265,10 @@ ApplicationWindow {
                 backend.rescan()
             else if (event.key === Qt.Key_T)
                 typeBox.forceActiveFocus()
+            else if (event.key === Qt.Key_S && mirror.available)
+                mirror.toggle()
+            else if (event.key === Qt.Key_O && win.canPlayFiles)
+                filePicker.open()
             else if (event.key === Qt.Key_F && backend.status.supportsFindRemote === true)
                 win.send("FindRemote")
             else
@@ -302,6 +333,43 @@ ApplicationWindow {
                     implicitWidth: implicitHeight
                     Material.roundedScale: theme.radius
                     onClicked: win.helpVisible = !win.helpVisible
+                }
+            }
+
+            // ---- what this machine can put on the TV
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 10
+                visible: win.canPlayFiles || mirror.available
+
+                Label {
+                    text: qsTr("From this computer")
+                    color: win.mutedColor
+                    font.pixelSize: 13
+                    visible: win.wide
+                }
+                Item { Layout.fillWidth: true }
+
+                // The file is served from here and played by the Roku itself,
+                // sound included. Dropping a file on the window does the same.
+                Button {
+                    text: qsTr("Play file…")
+                    visible: win.canPlayFiles
+                    focusPolicy: Qt.NoFocus
+                    Material.roundedScale: theme.radius
+                    onClicked: filePicker.open()
+                }
+
+                // Casts this machine's screen to a TV; the casting window
+                // that opens is where the TV is picked.
+                Button {
+                    text: mirror.active ? qsTr("Stop mirroring") : qsTr("Mirror screen")
+                    visible: mirror.available
+                    enabled: !mirror.busy
+                    highlighted: mirror.active
+                    focusPolicy: Qt.NoFocus
+                    Material.roundedScale: theme.radius
+                    onClicked: mirror.toggle()
                 }
             }
 

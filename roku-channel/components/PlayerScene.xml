@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<component name="PlayerScene" extends="Scene">
+  <interface>
+    <!-- { url, title, format }: set by main.brs to start a video. -->
+    <field id="request" type="assocarray" onChange="onRequest" alwaysNotify="true" />
+    <!-- Set true when the channel should close. -->
+    <field id="finished" type="boolean" value="false" />
+  </interface>
+  <script type="text/brightscript" uri="pkg:/components/PlayerScene.brs" />
+  <children>
+    <Video id="video" width="1920" height="1080" translation="[0, 0]" visible="false" />
+    <Label id="message" width="1720" height="400" translation="[100, 340]"
+           horizAlign="center" vertAlign="center" wrap="true"
+           text="Send a video from Roku Remote on your computer." />
+  </children>
+</component>

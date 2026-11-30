@@ -6,6 +6,8 @@ TEMPLATE = app
 
 HEADERS += \
     src/backend.h \
+    src/mirror.h \
+    src/mediaserver.h \
     src/webos.h \
     src/webos_manifest.h \
     src/theme.h \
@@ -14,6 +16,8 @@ HEADERS += \
 SOURCES += \
     src/main.cpp \
     src/backend.cpp \
+    src/mirror.cpp \
+    src/mediaserver.cpp \
     src/webos.cpp \
     src/theme.cpp \
     src/translator.cpp
