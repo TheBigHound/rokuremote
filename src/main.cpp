@@ -33,7 +33,8 @@ int main(int argc, char *argv[]) {
 
     Theme theme;
     Backend backend;
-    Mirror mirror;
+    // Shares the Backend's server: the stream and a played file use one port.
+    Mirror mirror(backend.media());
 
     QQmlApplicationEngine engine;
     QObject::connect(&translator, &Translator::changed, &engine, &QQmlEngine::retranslate);
@@ -59,6 +60,5 @@ int main(int argc, char *argv[]) {
     }
 
     backend.start();
-    mirror.start();
     return app.exec();
 }

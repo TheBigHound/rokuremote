@@ -62,6 +62,8 @@ public:
     // Plays a video file from this machine on the selected Roku, through the
     // Roku Remote Player channel (roku-channel/, installed by bin/install-channel).
     Q_INVOKABLE void playFile(const QUrl &file);
+    // What offers this machine's video to the TV; made when first asked for.
+    MediaServer *media();
 
     static bool isValidKey(const QString &name);
     static QVariantMap parseDeviceInfo(const QByteArray &xml, const QString &ip);
@@ -123,7 +125,7 @@ private:
     QStringList m_typeQueue;
     QTimer m_poll;
 
-    MediaServer *m_media = nullptr;          // made the first time a file is played
+    MediaServer *m_media = nullptr;          // see media()
     WebosTv *m_tv = nullptr;                 // the selected device, when it is an LG
     bool m_tvOn = true;                      // connected, and not in standby
     bool m_tvPaused = false;                 // which way Play / Pause goes next

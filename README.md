@@ -62,21 +62,21 @@ AAC or Dolby audio are safe. Nothing is converted on the way.
 
 ## Mirroring the screen
 
-**Mirror screen** puts a virtual monitor to the right of your own and casts it
-over Miracast, with workspace 9 on it. A casting window opens: pick the TV
-there, share the ROKU screen, and accept on the TV if it asks. **Stop
-mirroring**, or closing the casting window, takes the virtual monitor away
-again and brings its windows back.
+**Mirror screen** shows this computer's screen on the selected Roku, with its
+sound. The screen is recorded into a live stream that the same player channel
+plays, so it needs the channel and the firewall rule from the section above,
+and nothing more to set up.
 
-- It needs Hyprland, and GNOME Network Displays from Flathub
-  (`flatpak install flathub org.gnome.NetworkDisplays`).
-- The TV fetches the picture from this machine on TCP port 7236, so a firewall
-  has to let the local network in on that port. With ufw:
-  `sudo ufw allow proto tcp from 192.168.0.0/16 to any port 7236`.
-- A Roku shows the picture but plays no sound: it stays silent on the audio
-  the casting program sends. Sound keeps playing on this machine.
-- The same thing from a terminal is `roku-display`, `roku-display disconnect`,
-  and `roku-display status`, which also says when the firewall is in the way.
+- The TV runs a few seconds behind the screen. That suits watching something;
+  it is too slow to work on the TV as a second monitor.
+- While it is up this computer's speakers are muted, since the sound is on the
+  TV, and they come back when it stops.
+- **Stop mirroring** ends it. So does leaving the stream with the Roku's own
+  remote, playing a file, or closing Roku Remote.
+- It records the monitor you are on, scaled to fit 1080p, using
+  [gpu-screen-recorder](https://git.dec05eba.com/gpu-screen-recorder/about/)
+  (`sudo pacman -S gpu-screen-recorder` on Arch). The button is hidden when it
+  is not installed.
 
 ## If a Roku refuses
 

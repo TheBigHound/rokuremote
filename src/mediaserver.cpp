@@ -1,5 +1,6 @@
 #include "mediaserver.h"
 
+#include <QDir>
 #include <QFile>
 #include <QFileInfo>
 #include <QNetworkInterface>
@@ -13,6 +14,11 @@ namespace {
 
 const qint64 chunkSize = 256 * 1024;
 const int requestLimit = 16 * 1024;
+
+QString newToken()
+{
+    return QString::number(QRandomGenerator::system()->generate64(), 16);
+}
 
 void reply(QTcpSocket *socket, const QByteArray &status, const QByteArray &extraHeaders = {})
 {
@@ -35,14 +41,60 @@ QString MediaServer::share(const QString &file, QString *error, quint16 port)
             *error = tr("That file cannot be read.");
         return {};
     }
-    if (!m_server.isListening() && !m_server.listen(QHostAddress::AnyIPv4, port)) {
+    if (!listen(port, error))
+        return {};
+    m_file = info.absoluteFilePath();
+    m_token = newToken();
+    return QString("/media/%1/%2").arg(m_token, QString::fromLatin1(QUrl::toPercentEncoding(info.fileName())));
+}
+
+QString MediaServer::shareFolder(const QString &folder, QString *error, quint16 port)
+{
+    const QFileInfo info(folder);
+    if (!info.isDir() || !info.isReadable()) {
         if (error)
-            *error = tr("Port %1 is in use, so the video cannot be offered to the TV.").arg(port);
+            *error = tr("That folder cannot be read.");
         return {};
     }
-    m_file = info.absoluteFilePath();
-    m_token = QString::number(QRandomGenerator::system()->generate64(), 16);
-    return QString("/media/%1/%2").arg(m_token, QString::fromLatin1(QUrl::toPercentEncoding(info.fileName())));
+    if (!listen(port, error))
+        return {};
+    m_folder = info.absoluteFilePath();
+    m_folderToken = newToken();
+    return QString("/live/%1/").arg(m_folderToken);
+}
+
+void MediaServer::stopSharingFolder()
+{
+    m_folder.clear();
+    m_folderToken.clear();
+}
+
+bool MediaServer::listen(quint16 port, QString *error)
+{
+    if (m_server.isListening() || m_server.listen(QHostAddress::AnyIPv4, port))
+        return true;
+    if (error)
+        *error = tr("Port %1 is in use, so the video cannot be offered to the TV.").arg(port);
+    return false;
+}
+
+QString MediaServer::fileFor(const QByteArray &path) const
+{
+    // The token is the whole check for the file: the name after it is only
+    // for show.
+    if (!m_token.isEmpty() && path.startsWith("/media/" + m_token.toLatin1() + "/"))
+        return m_file;
+
+    const QByteArray live = "/live/" + m_folderToken.toLatin1() + "/";
+    if (m_folderToken.isEmpty() || !path.startsWith(live))
+        return {};
+    // Plain names only, so a request cannot climb out of the folder or reach
+    // a hidden file in it.
+    static const QRegularExpression plain("^[A-Za-z0-9_-][A-Za-z0-9._-]*$");
+    const QString name = QString::fromLatin1(path.mid(live.size())).section('?', 0, 0);
+    if (!plain.match(name).hasMatch())
+        return {};
+    return QDir(m_folder).filePath(name);
 }
 
 bool MediaServer::parseRange(const QByteArray &header, qint64 size, qint64 *first, qint64 *last)
@@ -115,6 +167,15 @@ bool MediaServer::firewallBlocks(const QString &ufwConf, const QString &userRule
     return !allowed.match(userRules).hasMatch();
 }
 
+bool MediaServer::firewallBlocks(quint16 port)
+{
+    const auto read = [](const QString &name) {
+        QFile source(name);
+        return source.open(QIODevice::ReadOnly) ? QString::fromUtf8(source.readAll()) : QString();
+    };
+    return firewallBlocks(read("/etc/ufw/ufw.conf"), read("/etc/ufw/user.rules"), port);
+}
+
 QHostAddress MediaServer::addressFacing(const QHostAddress &peer)
 {
     for (const QNetworkInterface &interface : QNetworkInterface::allInterfaces()) {
@@ -158,9 +219,8 @@ void MediaServer::answer(QTcpSocket *socket, const QByteArray &request)
         reply(socket, "405 Method Not Allowed", "Allow: GET, HEAD\r\n");
         return;
     }
-    // The token is the whole check: the name after it is only for show.
-    const QByteArray wanted = "/media/" + m_token.toLatin1() + "/";
-    if (m_token.isEmpty() || !start.value(1).startsWith(wanted)) {
+    const QString wanted = fileFor(start.value(1));
+    if (wanted.isEmpty()) {
         reply(socket, "404 Not Found");
         return;
     }
@@ -170,7 +230,7 @@ void MediaServer::answer(QTcpSocket *socket, const QByteArray &request)
         if (line.toLower().startsWith("range:"))
             range = line.mid(6);
 
-    auto *file = new QFile(m_file, socket);
+    auto *file = new QFile(wanted, socket);
     if (!file->open(QIODevice::ReadOnly)) {
         reply(socket, "404 Not Found");
         return;
@@ -184,7 +244,10 @@ void MediaServer::answer(QTcpSocket *socket, const QByteArray &request)
 
     const bool partial = !range.trimmed().isEmpty();
     QByteArray head = partial ? "HTTP/1.1 206 Partial Content\r\n" : "HTTP/1.1 200 OK\r\n";
-    head += "Content-Type: " + contentType(m_file) + "\r\n";
+    head += "Content-Type: " + contentType(wanted) + "\r\n";
+    // A live playlist changes every second; a stale copy would stall the TV.
+    if (wanted.endsWith(".m3u8"))
+        head += "Cache-Control: no-store\r\n";
     head += "Content-Length: " + QByteArray::number(last - first + 1) + "\r\n";
     head += "Accept-Ranges: bytes\r\n";
     if (partial)

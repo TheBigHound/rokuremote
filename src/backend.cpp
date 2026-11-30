@@ -597,6 +597,13 @@ void Backend::launch(const QString &appId)
     });
 }
 
+MediaServer *Backend::media()
+{
+    if (!m_media)
+        m_media = new MediaServer(this);
+    return m_media;
+}
+
 void Backend::playFile(const QUrl &file)
 {
     if (m_currentIp.isEmpty()) {
@@ -614,20 +621,14 @@ void Backend::playFile(const QUrl &file)
         return;
     }
 
-    if (!m_media)
-        m_media = new MediaServer(this);
     const QString path = file.isLocalFile() ? file.toLocalFile() : file.toString();
     QString problem;
-    const QString served = m_media->share(path, &problem);
+    const QString served = media()->share(path, &problem);
     if (served.isEmpty()) {
         emit failed(problem);
         return;
     }
-    const auto read = [](const QString &name) {
-        QFile source(name);
-        return source.open(QIODevice::ReadOnly) ? QString::fromUtf8(source.readAll()) : QString();
-    };
-    if (MediaServer::firewallBlocks(read("/etc/ufw/ufw.conf"), read("/etc/ufw/user.rules"), m_media->port())) {
+    if (MediaServer::firewallBlocks(m_media->port())) {
         emit failed(tr("The firewall stops the Roku fetching the video. Let your network in on TCP port %1; the README has the command.")
                         .arg(m_media->port()));
         return;

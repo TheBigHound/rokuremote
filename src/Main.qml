@@ -67,11 +67,18 @@ ApplicationWindow {
         id: filePicker
         title: qsTr("Play a video on the TV")
         nameFilters: [qsTr("Videos (*.mp4 *.m4v *.mkv *.mov *.webm *.ts)"), qsTr("All files (*)")]
-        onAccepted: backend.playFile(selectedFile)
+        onAccepted: win.playFile(selectedFile)
     }
     Connections {
         target: mirror
         function onFailed(message) { win.toast(message, false) }
+        function onDone(message) { win.toast(message, true) }
+    }
+
+    // The Roku plays one thing at a time, so a file takes the mirror's place.
+    function playFile(file) {
+        mirror.stop()
+        backend.playFile(file)
     }
 
     // Keyboard key -> remote key, by its Roku name. Arrows and volume repeat while held.
@@ -230,7 +237,7 @@ ApplicationWindow {
             enabled: win.canPlayFiles
             onDropped: (drop) => {
                 if (drop.hasUrls && drop.urls.length > 0)
-                    backend.playFile(drop.urls[0])
+                    win.playFile(drop.urls[0])
             }
         }
 
@@ -265,8 +272,8 @@ ApplicationWindow {
                 backend.rescan()
             else if (event.key === Qt.Key_T)
                 typeBox.forceActiveFocus()
-            else if (event.key === Qt.Key_S && mirror.available)
-                mirror.toggle()
+            else if (event.key === Qt.Key_S && mirror.available && win.canPlayFiles)
+                mirror.toggle(backend.currentIp)
             else if (event.key === Qt.Key_O && win.canPlayFiles)
                 filePicker.open()
             else if (event.key === Qt.Key_F && backend.status.supportsFindRemote === true)
@@ -340,7 +347,7 @@ ApplicationWindow {
             RowLayout {
                 Layout.fillWidth: true
                 spacing: 10
-                visible: win.canPlayFiles || mirror.available
+                visible: win.canPlayFiles
 
                 Label {
                     text: qsTr("From this computer")
@@ -360,16 +367,16 @@ ApplicationWindow {
                     onClicked: filePicker.open()
                 }
 
-                // Casts this machine's screen to a TV; the casting window
-                // that opens is where the TV is picked.
+                // Shows this machine's screen on the Roku, sound included,
+                // a few seconds behind.
                 Button {
                     text: mirror.active ? qsTr("Stop mirroring") : qsTr("Mirror screen")
-                    visible: mirror.available
+                    visible: mirror.available && win.canPlayFiles
                     enabled: !mirror.busy
                     highlighted: mirror.active
                     focusPolicy: Qt.NoFocus
                     Material.roundedScale: theme.radius
-                    onClicked: mirror.toggle()
+                    onClicked: mirror.toggle(backend.currentIp)
                 }
             }
 

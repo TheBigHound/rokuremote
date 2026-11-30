@@ -1,6 +1,7 @@
 #include <QDir>
 #include <QFile>
 #include <QTemporaryDir>
+#include <QTcpServer>
 #include <QTcpSocket>
 #include <QtTest>
 
@@ -14,6 +15,37 @@
 #include "webos.h"
 #include "theme.h"
 #include "translator.h"
+
+// Stands in for a Roku's control port: notes what it is asked, takes a launch,
+// and says which app is showing.
+struct FakeRoku {
+    QTcpServer server;
+    QList<QByteArray> requests;
+    QByteArray launchStatus = "200 OK";
+    QByteArray activeApp = "<app id=\"dev\" type=\"appl\" version=\"1.0.1\">Roku Remote Player</app>";
+
+    FakeRoku()
+    {
+        QObject::connect(&server, &QTcpServer::newConnection, &server, [this] {
+            while (QTcpSocket *socket = server.nextPendingConnection()) {
+                QObject::connect(socket, &QTcpSocket::disconnected, socket, &QObject::deleteLater);
+                QObject::connect(socket, &QTcpSocket::readyRead, socket, [this, socket] {
+                    if (!socket->peek(16384).contains("\r\n\r\n"))
+                        return;
+                    const QByteArray line = socket->readAll().split('\r').first();
+                    requests << line;
+                    const bool asking = line.startsWith("GET /query/active-app ");
+                    const QByteArray body = asking ? "<active-app>" + activeApp + "</active-app>" : QByteArray();
+                    socket->write("HTTP/1.1 " + (asking ? QByteArray("200 OK") : launchStatus)
+                                  + "\r\nContent-Length: " + QByteArray::number(body.size())
+                                  + "\r\nConnection: close\r\n\r\n" + body);
+                    socket->disconnectFromHost();
+                });
+            }
+        });
+        server.listen(QHostAddress::LocalHost);
+    }
+};
 
 class RokuRemoteTests : public QObject {
     Q_OBJECT
@@ -304,17 +336,7 @@ private slots:
         QVERIFY(path.startsWith("/media/"));
         QVERIFY(path.endsWith("/A%20Film.mp4"));
 
-        // The server runs on this thread's event loop, so the client must
-        // wait by spinning it rather than by blocking.
-        const auto ask = [&](const QByteArray &request) {
-            QTcpSocket socket;
-            QSignalSpy closed(&socket, &QTcpSocket::disconnected);
-            QObject::connect(&socket, &QTcpSocket::connected, &socket, [&] { socket.write(request); });
-            socket.connectToHost(QHostAddress::LocalHost, server.port());
-            if (!closed.wait(5000))
-                return QByteArray("no answer");
-            return socket.readAll();
-        };
+        const auto ask = [&](const QByteArray &request) { return fetch(server.port(), request); };
 
         QByteArray answer = ask("GET " + path.toLatin1() + " HTTP/1.1\r\nHost: x\r\n\r\n");
         QVERIFY(answer.startsWith("HTTP/1.1 200 OK\r\n"));
@@ -354,80 +376,195 @@ private slots:
         QCOMPARE(failures.count(), 1);
     }
 
-    void mirrorWatcherIsToldFromOtherProcesses()
-    {
-        QVERIFY(Mirror::isWatcher(QByteArrayLiteral("/usr/bin/python3\0/usr/bin/roku-display\0_watch\0")));
-        // The launcher itself, mid-command, is not a cast.
-        QVERIFY(!Mirror::isWatcher(QByteArrayLiteral("/usr/bin/python3\0/usr/bin/roku-display\0status\0")));
-        // Nor is another program handed the same word.
-        QVERIFY(!Mirror::isWatcher(QByteArrayLiteral("/usr/bin/grep\0_watch\0")));
-        QVERIFY(!Mirror::isWatcher(QByteArray()));
-    }
-
-    void mirrorIsActiveWhileItsWatcherLives()
+    void aSharedFolderServesOnlyItsOwnFiles()
     {
         QTemporaryDir dir;
-        const QString pidFile = dir.path() + "/watch.pid";
-        Mirror mirror(dir.path() + "/roku-display", pidFile, dir.path());
-        QSignalSpy changes(&mirror, &Mirror::activeChanged);
+        QVERIFY(QDir(dir.path()).mkpath("live/inner"));
+        write(dir.path() + "/live/stream.m3u8", "#EXTM3U\n");
+        write(dir.path() + "/live/stream0.ts", "picture");
+        write(dir.path() + "/live/.hidden", "hidden");
+        write(dir.path() + "/live/inner/deep.ts", "deep");
+        write(dir.path() + "/outside.ts", "outside");
 
-        mirror.refresh();
-        QVERIFY(!mirror.active());
+        MediaServer server;
+        QString error;
+        QVERIFY(server.shareFolder(dir.path() + "/missing", &error, 0).isEmpty());
+        QVERIFY(!error.isEmpty());
+        const QByteArray base = server.shareFolder(dir.path() + "/live", &error, 0).toLatin1();
+        QVERIFY(base.startsWith("/live/"));
+        const auto get = [&](const QByteArray &path) {
+            return fetch(server.port(), "GET " + path + " HTTP/1.1\r\n\r\n");
+        };
 
-        QVERIFY(QDir(dir.path()).mkpath("4242"));
-        write(dir.path() + "/4242/cmdline", QByteArrayLiteral("python3\0/usr/bin/roku-display\0_watch\0"));
-        write(pidFile, "4242\n");
-        mirror.refresh();
-        QVERIFY(mirror.active());
+        QByteArray answer = get(base + "stream.m3u8");
+        QVERIFY(answer.startsWith("HTTP/1.1 200 OK\r\n"));
+        QVERIFY(answer.contains("Content-Type: application/vnd.apple.mpegurl\r\n"));
+        // A live playlist must be fetched afresh every time.
+        QVERIFY(answer.contains("Cache-Control: no-store\r\n"));
+        QVERIFY(answer.endsWith("\r\n\r\n#EXTM3U\n"));
+        QVERIFY(get(base + "stream0.ts").endsWith("\r\n\r\npicture"));
 
-        // A pid file left behind by a watcher that has gone is not a cast.
-        write(pidFile, "4243\n");
-        mirror.refresh();
-        QVERIFY(!mirror.active());
-        QCOMPARE(changes.count(), 2);
+        // Nothing but the plain files directly inside the folder.
+        QVERIFY(get(base + "missing.ts").startsWith("HTTP/1.1 404 "));
+        QVERIFY(get(base + ".hidden").startsWith("HTTP/1.1 404 "));
+        QVERIFY(get(base + "inner/deep.ts").startsWith("HTTP/1.1 404 "));
+        QVERIFY(get(base + "../outside.ts").startsWith("HTTP/1.1 404 "));
+        QVERIFY(get(base + "%2e%2e/outside.ts").startsWith("HTTP/1.1 404 "));
+        QVERIFY(get("/live/0/stream.m3u8").startsWith("HTTP/1.1 404 "));
+        QVERIFY(get("/live//stream.m3u8").startsWith("HTTP/1.1 404 "));
+
+        // A file can be shared alongside it without disturbing it.
+        write(dir.path() + "/film.mkv", "film");
+        const QByteArray film = server.share(dir.path() + "/film.mkv", &error, 0).toLatin1();
+        QVERIFY(get(film).endsWith("\r\n\r\nfilm"));
+        QVERIFY(get(base + "stream0.ts").endsWith("\r\n\r\npicture"));
+
+        server.stopSharingFolder();
+        QVERIFY(get(base + "stream.m3u8").startsWith("HTTP/1.1 404 "));
+        QVERIFY(get(film).endsWith("\r\n\r\nfilm"));
     }
 
-    void mirrorRunsTheLauncherAndReportsItsFailure()
+    void mirrorPicksTheMonitorInUse()
+    {
+        const QByteArray listed = "eDP-2|1920x1080\nHDMI-A-1|3840x2160\n";
+        QCOMPARE(Mirror::chooseMonitor(listed, R"({"id": 3, "monitor": "HDMI-A-1"})"), QString("HDMI-A-1"));
+        // Without Hyprland, or on a monitor the recorder cannot see, the first.
+        QCOMPARE(Mirror::chooseMonitor(listed, ""), QString("eDP-2"));
+        QCOMPARE(Mirror::chooseMonitor(listed, R"({"monitor": "ROKU"})"), QString("eDP-2"));
+        // And when the recorder lists none, its own word for "the first one".
+        QCOMPARE(Mirror::chooseMonitor("", ""), QString("screen"));
+
+        const QStringList arguments = Mirror::recorderArguments("eDP-2", "/run/x/stream.m3u8");
+        QCOMPARE(arguments.value(arguments.indexOf("-w") + 1), QString("eDP-2"));
+        QCOMPARE(arguments.value(arguments.indexOf("-a") + 1), QString("default_output"));
+        QCOMPARE(arguments.last(), QString("/run/x/stream.m3u8"));
+    }
+
+    void livePlaylistPiecesAreCounted()
+    {
+        QCOMPARE(Mirror::segmentsIn(""), 0);
+        QCOMPARE(Mirror::segmentsIn("#EXTM3U\n#EXT-X-TARGETDURATION:1\n"), 0);
+        QCOMPARE(Mirror::segmentsIn("#EXTM3U\n#EXTINF:1.000000,\nstream0.ts\n#EXTINF:1.000000,\nstream1.ts\n"), 2);
+    }
+
+    void mirroringRecordsTheScreenAndTellsTheRoku()
     {
         QTemporaryDir dir;
-        const QString launcher = dir.path() + "/roku-display";
-        write(launcher, "#!/bin/sh\necho \"$@\" >> \"$0.calls\"\n"
-                        "[ \"$1\" = disconnect ] && { echo 'first line' >&2; echo 'No local monitor is available.' >&2; exit 1; }\n"
-                        "exit 0\n");
-        QFile::setPermissions(launcher, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
-        const QString pidFile = dir.path() + "/watch.pid";
-        Mirror mirror(launcher, pidFile, dir.path());
+        FakeRoku roku;
+        MediaServer server;
+        const Mirror::Setup setup = fakeSetup(dir.path(), roku);
+        Mirror mirror(&server, setup);
         QSignalSpy failures(&mirror, &Mirror::failed);
-        QSignalSpy busy(&mirror, &Mirror::busyChanged);
+        QSignalSpy told(&mirror, &Mirror::done);
+        QVERIFY(mirror.available());
 
-        // Nothing is up, so the launcher is asked to connect.
-        mirror.toggle();
+        mirror.toggle("127.0.0.1");
+        QVERIFY(mirror.busy());
+        QTRY_VERIFY(mirror.active());
+        QVERIFY(!mirror.busy());
+        QCOMPARE(told.count(), 1);
+
+        // The recorder was pointed at the monitor it listed and at the sound
+        // going to the speakers, which were muted.
+        const QString recorded = QString::fromUtf8(read(setup.recorder + ".args"));
+        QVERIFY(recorded.startsWith("-w FAKE-1 "));
+        QVERIFY(recorded.contains(" -a default_output "));
+        QVERIFY(recorded.trimmed().endsWith(setup.folder + "/stream.m3u8"));
+        QVERIFY(read(setup.pactl + ".calls").endsWith("set-sink-mute speakers 1\n"));
+
+        // The Roku was handed an address on this machine, and the stream is there.
+        const QByteArray launch = roku.requests.value(0);
+        const QByteArray lead = "POST /launch/dev?url=http%3A%2F%2F127.0.0.1%3A" + QByteArray::number(server.port()) + "%2Flive%2F";
+        QVERIFY2(launch.startsWith(lead), launch.constData());
+        QVERIFY(launch.contains("%2Fstream.m3u8&"));
+        QVERIFY(launch.contains("&format=hls"));
+        const QByteArray address = QByteArray::fromPercentEncoding(launch.mid(launch.indexOf("url=") + 4).split('&').first());
+        const QByteArray playlist = "GET " + address.mid(address.indexOf("/live/")) + " HTTP/1.1\r\n\r\n";
+        QVERIFY(fetch(server.port(), playlist).contains("#EXTM3U"));
+
+        // Stopping interrupts the recorder, which ends the stream; the ended
+        // stream stays offered for the Roku to see, and the sound comes back.
+        mirror.toggle("127.0.0.1");
         QVERIFY(mirror.busy());
         QTRY_VERIFY(!mirror.busy());
+        QVERIFY(!mirror.active());
+        QVERIFY(fetch(server.port(), playlist).contains("#EXT-X-ENDLIST"));
+        QVERIFY(read(setup.pactl + ".calls").endsWith("set-sink-mute speakers 0\n"));
         QCOMPARE(failures.count(), 0);
-
-        // With a cast up it is asked to disconnect, and its reason is passed on.
-        QVERIFY(QDir(dir.path()).mkpath("77"));
-        write(dir.path() + "/77/cmdline", QByteArrayLiteral("python3\0/usr/bin/roku-display\0_watch\0"));
-        write(pidFile, "77");
-        mirror.toggle();
-        QTRY_COMPARE(failures.count(), 1);
-        QCOMPARE(failures.first().first().toString(), QString("No local monitor is available."));
-        QCOMPARE(busy.count(), 4);
-
-        QFile calls(launcher + ".calls");
-        QVERIFY(calls.open(QIODevice::ReadOnly));
-        QCOMPARE(calls.readAll(), QByteArray("\ndisconnect\n"));
     }
 
-    void mirrorWithoutALauncherSaysSo()
+    void mirroringStopsWhenTheTvLeavesTheStream()
     {
-        Mirror mirror(QString(), "/nonexistent/watch.pid", "/nonexistent");
+        QTemporaryDir dir;
+        FakeRoku roku;
+        MediaServer server;
+        Mirror::Setup setup = fakeSetup(dir.path(), roku);
+        setup.watchMs = 50;
+        Mirror mirror(&server, setup);
         QSignalSpy failures(&mirror, &Mirror::failed);
-        QVERIFY(!mirror.available());
-        mirror.toggle();
-        QCOMPARE(failures.count(), 1);
-        QVERIFY(!mirror.busy());
+
+        mirror.toggle("127.0.0.1");
+        QTRY_VERIFY(mirror.active());
+        // Still on the stream after a few looks.
+        QTest::qWait(250);
+        QVERIFY(mirror.active());
+
+        // Someone presses Home on the TV's own remote.
+        roku.activeApp = "<app>Roku</app>";
+        QTRY_VERIFY(!mirror.active() && !mirror.busy());
+        QVERIFY(read(setup.pactl + ".calls").endsWith("set-sink-mute speakers 0\n"));
+        QCOMPARE(failures.count(), 0);
+    }
+
+    void mirroringSaysWhyItStopped()
+    {
+        QTemporaryDir dir;
+        FakeRoku roku;
+        MediaServer server;
+        Mirror::Setup setup = fakeSetup(dir.path(), roku);
+
+        {
+            // The Roku has no player channel: the recorder is stopped again.
+            roku.launchStatus = "404 Not Found";
+            Mirror mirror(&server, setup);
+            QSignalSpy failures(&mirror, &Mirror::failed);
+            mirror.toggle("127.0.0.1");
+            QTRY_COMPARE(failures.count(), 1);
+            QVERIFY(failures.first().first().toString().contains("bin/install-channel 127.0.0.1"));
+            QTRY_VERIFY(!mirror.busy());
+            QVERIFY(!mirror.active());
+            QVERIFY(read(setup.pactl + ".calls").endsWith("set-sink-mute speakers 0\n"));
+            QVERIFY(QDir(setup.folder).exists());
+        }
+        // A Mirror that goes away takes its stream with it.
+        QVERIFY(!QDir(setup.folder).exists());
+        {
+            // The recorder gives up: its last words are passed on.
+            write(setup.recorder, "#!/bin/sh\n[ \"$1\" = --list-monitors ] && exit 0\n"
+                                  "echo 'starting' >&2\necho 'gsr error: no monitor to record' >&2\nexit 1\n");
+            Mirror mirror(&server, setup);
+            QSignalSpy failures(&mirror, &Mirror::failed);
+            mirror.toggle("127.0.0.1");
+            QTRY_COMPARE(failures.count(), 1);
+            QCOMPARE(failures.first().first().toString(), QString("The screen recorder stopped: gsr error: no monitor to record"));
+            QVERIFY(!mirror.busy());
+            QVERIFY(!mirror.active());
+            QVERIFY(read(setup.pactl + ".calls").endsWith("set-sink-mute speakers 0\n"));
+        }
+        {
+            // No TV, or no recorder on this machine.
+            Mirror mirror(&server, setup);
+            QSignalSpy failures(&mirror, &Mirror::failed);
+            mirror.toggle("");
+            QCOMPARE(failures.count(), 1);
+            setup.recorder.clear();
+            Mirror without(&server, setup);
+            QSignalSpy missing(&without, &Mirror::failed);
+            QVERIFY(!without.available());
+            without.toggle("127.0.0.1");
+            QCOMPARE(missing.count(), 1);
+            QVERIFY(!without.busy());
+        }
     }
 
     void themeFallsBack()
@@ -513,6 +650,49 @@ private:
         QFile file(path);
         QVERIFY(file.open(QIODevice::WriteOnly));
         file.write(contents);
+    }
+
+    static QByteArray read(const QString &path)
+    {
+        QFile file(path);
+        return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+    }
+
+    // One request to a server on this machine. The servers under test run on
+    // this thread's event loop, so the wait spins it rather than blocking.
+    static QByteArray fetch(quint16 port, const QByteArray &request)
+    {
+        QTcpSocket socket;
+        QSignalSpy closed(&socket, &QTcpSocket::disconnected);
+        QObject::connect(&socket, &QTcpSocket::connected, &socket, [&] { socket.write(request); });
+        socket.connectToHost(QHostAddress::LocalHost, port);
+        if (!closed.wait(5000))
+            return QByteArray("no answer");
+        return socket.readAll();
+    }
+
+    // A Mirror's surroundings, with scripts standing in for the recorder and
+    // for pactl, and `roku` for the TV.
+    static Mirror::Setup fakeSetup(const QString &dir, const FakeRoku &roku)
+    {
+        Mirror::Setup setup;
+        setup.recorder = dir + "/gpu-screen-recorder";
+        // Writes a playlist with pieces to play, then runs until interrupted,
+        // when it ends the stream as the real one does.
+        write(setup.recorder, "#!/bin/sh\n[ \"$1\" = --list-monitors ] && { echo 'FAKE-1|1920x1080'; exit 0; }\n"
+                              "echo \"$@\" > \"$0.args\"\nfor list; do :; done\n"
+                              "printf '#EXTM3U\\n#EXTINF:1,\\nstream0.ts\\n#EXTINF:1,\\nstream1.ts\\n#EXTINF:1,\\nstream2.ts\\n' > \"$list\"\n"
+                              "sleep 30 &\ntrap 'echo \"#EXT-X-ENDLIST\" >> \"$list\"; kill $!; exit 0' INT\nwait\n");
+        setup.pactl = dir + "/pactl";
+        write(setup.pactl, "#!/bin/sh\necho \"$@\" >> \"$0.calls\"\n"
+                           "case \"$1\" in get-default-sink) echo speakers;; get-sink-mute) echo 'Mute: no';; esac\n");
+        for (const QString &script : {setup.recorder, setup.pactl})
+            QFile::setPermissions(script, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+        setup.folder = dir + "/stream";
+        setup.rokuPort = roku.server.serverPort();
+        setup.mediaPort = 0;
+        setup.lingerMs = 60000;
+        return setup;
     }
 };
 

@@ -1,13 +1,21 @@
 #pragma once
 
+#include <QElapsedTimer>
+#include <QHostAddress>
+#include <QNetworkAccessManager>
 #include <QObject>
 #include <QString>
 #include <QStringList>
 #include <QTimer>
 
-// Mirrors this machine's screen on a TV by running the roku-display launcher,
-// which adds a virtual monitor and casts it over Miracast. This class only
-// starts and stops the launcher and watches whether a cast is up.
+class MediaServer;
+class QProcess;
+
+// Mirrors this machine's screen, with its sound, on a Roku. gpu-screen-recorder
+// captures both into a live stream in a folder, the MediaServer offers that
+// folder to the network, and the Roku Remote Player channel plays it, so the
+// TV runs a few seconds behind the screen. While it is up this machine's own
+// speakers are muted: their sound is on the TV.
 class Mirror : public QObject {
     Q_OBJECT
     Q_PROPERTY(bool available READ available CONSTANT)
@@ -15,40 +23,71 @@ class Mirror : public QObject {
     Q_PROPERTY(bool busy READ busy NOTIFY busyChanged)
 
 public:
-    // The defaults are the real launcher and its files; tests pass their own.
-    explicit Mirror(const QString &launcher = findLauncher(),
-                    const QString &pidFile = defaultPidFile(),
-                    const QString &procDir = "/proc",
-                    QObject *parent = nullptr);
+    // What a Mirror works with. real() is this machine's; tests pass stand-ins.
+    struct Setup {
+        QString recorder;          // gpu-screen-recorder
+        QString pactl;             // mutes the speakers; optional
+        QString hyprctl;           // says which monitor is in use; optional
+        QString folder;            // where the stream is written
+        int rokuPort = 8060;
+        quint16 mediaPort = 0;     // 0: the MediaServer's usual one
+        int watchMs = 5000;        // how often the TV is asked if it still shows the stream
+        int lingerMs = 15000;      // how long a stopped stream stays offered
 
-    bool available() const { return !m_launcher.isEmpty(); }
-    bool active() const { return m_active; }
-    bool busy() const { return m_busy; }
+        static Setup real();
+    };
 
-    // Begins watching for a cast. Kept out of the constructor like Backend's.
-    void start();
+    explicit Mirror(MediaServer *server, const Setup &setup = Setup::real(), QObject *parent = nullptr);
+    ~Mirror() override;
 
-    // Starts a cast, or stops the one that is up.
-    Q_INVOKABLE void toggle();
-    Q_INVOKABLE void refresh();
+    bool available() const { return !m_setup.recorder.isEmpty(); }
+    bool active() const { return m_state == Up; }
+    bool busy() const { return m_state == Starting || m_state == Stopping; }
 
-    static QString findLauncher();
-    static QString defaultPidFile();
-    // True for the command line of the launcher's watcher, which lives exactly
-    // as long as a cast does. `cmdline` is /proc/<pid>/cmdline, NUL-separated.
-    static bool isWatcher(const QByteArray &cmdline);
+    // Starts mirroring on the Roku at `ip`, or stops the mirror that is up.
+    Q_INVOKABLE void toggle(const QString &ip);
+    Q_INVOKABLE void stop();
+
+    // The monitor to capture: the one in use if the recorder can see it,
+    // otherwise the first it lists. `listed` is the recorder's
+    // "--list-monitors", `workspace` is "hyprctl -j activeworkspace".
+    static QString chooseMonitor(const QByteArray &listed, const QByteArray &workspace);
+    static QStringList recorderArguments(const QString &monitor, const QString &playlist);
+    // How many pieces of video a live playlist lists so far.
+    static int segmentsIn(const QByteArray &playlist);
 
 signals:
     void activeChanged();
     void busyChanged();
-    // The launcher could not start or stop the cast; shown in the window.
+    // Mirroring could not start, or stopped by itself; shown in the window.
     void failed(const QString &message);
+    void done(const QString &message);
 
 private:
-    void run(const QStringList &arguments);
+    enum State { Idle, Starting, Up, Stopping };
 
-    QString m_launcher, m_pidFile, m_procDir;
-    bool m_active = false;
-    bool m_busy = false;
-    QTimer m_poll;
+    void start(const QString &ip);
+    void fail(const QString &message);
+    void setState(State state);
+    void checkStream();
+    void launch();
+    void watch();
+    void recorderEnded(const QString &problem);
+    void stopNow();
+    void muteSpeakers();
+    void restoreSpeakers();
+    void endShare();
+    QString playlist() const;
+
+    MediaServer *m_server;
+    Setup m_setup;
+    State m_state = Idle;
+    QString m_ip;                  // the Roku being mirrored to
+    QString m_address;             // where it fetches the stream
+    QString m_muted;               // the speakers this muted, to unmute again
+    QProcess *m_recorder = nullptr;
+    QByteArray m_said;             // the recorder's last words
+    QNetworkAccessManager m_network;
+    QElapsedTimer m_waited;
+    QTimer m_ready, m_watch, m_linger;
 };
