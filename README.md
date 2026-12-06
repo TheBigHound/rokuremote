@@ -1,11 +1,17 @@
 # Roku Remote
 
-A remote control for the Rokus on your network, as a small Omarchy desktop app.
+A remote control for the Rokus on your network, with native Windows 11 and Omarchy desktop apps.
 It finds every Roku on your Wi-Fi, shows what's playing, launches channels, and
 sends typed text to search boxes. No account and no cloud: it talks straight to
 the Roku over its local control port (8060).
 
-## Build and install
+## Windows 11
+
+See [Windows setup and build instructions](windows/README.md). The Windows app
+includes discovery, manual IP connection, keyboard controls, channels, text entry,
+and a keep-on-top option. Build a portable executable with `windows/build.ps1`.
+
+## Linux: build and install
 
 ```sh
 bin/build      # builds build/rokuremote

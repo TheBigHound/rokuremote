@@ -2,3 +2,7 @@
 /pkgbuild/pkg/
 /pkgbuild/src/
 *.pkg.tar.*
+/.tools/
+/artifacts/
+**/obj/
+/windows/**/bin/
