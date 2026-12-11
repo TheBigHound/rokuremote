@@ -1,4 +1,4 @@
-<Application x:Class="RokuRemote.App" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" StartupUri="MainWindow.xaml">
+<Application x:Class="RokuRemote.App" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
   <Application.Resources>
     <Style TargetType="Button">
       <Setter Property="Background" Value="#282B36"/><Setter Property="Foreground" Value="#F6F5FA"/>

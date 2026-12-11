@@ -20,12 +20,16 @@ public partial class MainWindow : Window
     private bool refreshing;
     private bool channelsLoaded;
 
-    public MainWindow()
+    public MainWindow() : this(true) { }
+
+    // UI smoke tests use the real window without automatic LAN discovery or saved settings.
+    public MainWindow(bool autoConnect)
     {
         InitializeComponent();
         Devices.ItemsSource = devices;
         Loaded += async (_, _) =>
         {
+            if (!autoConnect) return;
             try { if (File.Exists(settings)) Address.Text = (await File.ReadAllTextAsync(settings)).Trim(); }
             catch (IOException) { }
             catch (UnauthorizedAccessException) { }

@@ -40,6 +40,54 @@ await Reject<HttpRequestException>(() => client.Type(ip, "abcd", ct));
 Assert(handler.PostCount == before + 2, "Text continued after failure");
 Console.WriteLine("PASS: device/channel parsing, protocol commands, Unicode order, address validation, malformed XML/DTD rejection, forbidden response, cancellation, and stop-on-failure.");
 
+// Hold a real asynchronous request open so queued commands cannot pass unnoticed.
+using (var delayed = new DelayedRoku())
+using (var switchingClient = new RokuClient(delayed))
+using (var oldSelection = new CancellationTokenSource())
+{
+    var oldText = switchingClient.Type(ip, "abc", oldSelection.Token);
+    await delayed.Started.Task.WaitAsync(TimeSpan.FromSeconds(2));
+    var queuedOldKey = switchingClient.Key(ip, "Home", oldSelection.Token);
+    var newKey = switchingClient.Key("192.168.1.51", "Select", ct);
+    Assert(delayed.Requests.Count == 1, "Command bypassed in-flight text");
+    oldSelection.Cancel();
+    await Reject<OperationCanceledException>(() => oldText.WaitAsync(TimeSpan.FromSeconds(2)));
+    await Reject<OperationCanceledException>(() => queuedOldKey.WaitAsync(TimeSpan.FromSeconds(2)));
+    await newKey.WaitAsync(TimeSpan.FromSeconds(2));
+    Assert(delayed.Requests.ToArray().SequenceEqual(new[] { ip + "/keypress/Lit_a", "192.168.1.51/keypress/Select" }),
+        "Device switch sent remaining text or a queued command to the old device");
+}
+using (var delayed = new DelayedRoku())
+using (var serialClient = new RokuClient(delayed))
+{
+    var text = serialClient.Type(ip, "ab", ct);
+    await delayed.Started.Task.WaitAsync(TimeSpan.FromSeconds(2));
+    var key = serialClient.Key(ip, "Home", ct);
+    Assert(delayed.Requests.Count == 1, "Key interleaved with held text request");
+    delayed.Release.TrySetResult();
+    await Task.WhenAll(text, key).WaitAsync(TimeSpan.FromSeconds(2));
+    Assert(delayed.Requests.ToArray().SequenceEqual(new[] { ip + "/keypress/Lit_a", ip + "/keypress/Lit_b", ip + "/keypress/Home" }),
+        "Key interleaved with text characters");
+}
+Console.WriteLine("PASS: in-flight cancellation, queued-command cancellation on device switch, and asynchronous command serialization.");
+
+sealed class DelayedRoku : HttpMessageHandler
+{
+    public System.Collections.Concurrent.ConcurrentQueue<string> Requests { get; } = new();
+    public TaskCompletionSource Started { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    public TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+    {
+        Requests.Enqueue(request.RequestUri!.Host + request.RequestUri.AbsolutePath);
+        if (Requests.Count == 1)
+        {
+            Started.TrySetResult();
+            await Release.Task.WaitAsync(ct);
+        }
+        return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("") };
+    }
+}
+
 sealed class FakeRoku : HttpMessageHandler
 {
     public List<string> Requests { get; } = [];

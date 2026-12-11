@@ -46,16 +46,34 @@ Control by mobile apps → Network access** on the TV and choose **Default**.
 
 ## Build and test
 
-Install the .NET 10 SDK on Windows, then run from the repository root:
+Install a stable .NET 10 SDK on Windows (`winget install --id Microsoft.DotNet.SDK.10 --exact`),
+then run from the repository root. `global.json` selects .NET 10 and permits newer
+stable .NET 10 feature bands. The scripts automatically find a compatible SDK on
+PATH or in `.tools/dotnet`; a runtime-only installation produces setup guidance.
 
 ```powershell
-dotnet run --project windows/RokuRemote.Tests
+powershell -ExecutionPolicy Bypass -File windows/check.ps1
 powershell -ExecutionPolicy Bypass -File windows/build.ps1
 ```
 
 For Windows on ARM, pass `-Runtime win-arm64` to the build script. For an SDK
 outside PATH, pass `-Dotnet C:/path/to/dotnet.exe`. Build outputs go to
-`artifacts/<runtime>`. The existing Linux Qt application remains in `src/`.
+`artifacts/<runtime>`. If that executable is running, close it or pass
+`-OutputDirectory artifacts/preview` to publish a separate copy. The existing
+Linux Qt application remains in `src/`.
+
+The build script runs protocol and UI smoke tests before publishing and stops
+on failure. The UI test creates and closes a real WPF window, checks essential
+controls and invalid-IP feedback, and avoids automatic discovery or saved settings.
+It requires a Windows desktop session. Delayed HTTP tests cover command ordering
+and cancellation of in-flight text and queued commands during device switching.
+
+GitHub Actions runs Windows tests/publishing and Linux Qt builds/tests on pushes
+and pull requests. After a successful Windows job, download `RokuRemote-win-x64`
+from the workflow run's **Artifacts** section and extract the ZIP. These are CI
+artifacts, not permanent GitHub Releases. To enforce passing checks before merging,
+configure the `Windows tests and portable build` and `Linux Qt build and tests`
+checks as required in your GitHub branch rules.
 
 The protocol tests use a simulated HTTP handler; real TV behavior and network
 discovery still require a Roku on the local network.
